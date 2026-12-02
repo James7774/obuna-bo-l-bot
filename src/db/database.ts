@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Pool } from "pg";
 
 const LEGACY_WARNING_TEMPLATE = [
   "🚫 Hurmatli {user}, guruhda yozish uchun quyidagi kanal va guruhlarga obuna bo'lishingiz shart!",
@@ -13,34 +14,170 @@ const LEGACY_WARNING_TEMPLATE = [
 export const DEFAULT_WARNING_TEMPLATE =
   "❗️ {user}, yozish uchun avval obuna bo'ling!";
 
-export function openDatabase(dbPath: string): DatabaseSync {
-  if (dbPath !== ":memory:") {
-    const dir = path.dirname(path.resolve(dbPath));
-    fs.mkdirSync(dir, { recursive: true });
-  }
+export type DbDialect = "sqlite" | "postgres";
+export type SqlParam = string | number | null;
 
-  const db = new DatabaseSync(dbPath);
-  db.exec("PRAGMA journal_mode = WAL;");
-  db.exec("PRAGMA foreign_keys = ON;");
-  db.exec("PRAGMA busy_timeout = 5000;");
-
-  runMigrations(db);
-  return db;
+export interface DatabaseClient {
+  readonly dialect: DbDialect;
+  all<T = Record<string, unknown>>(sql: string, params?: SqlParam[]): Promise<T[]>;
+  get<T = Record<string, unknown>>(sql: string, params?: SqlParam[]): Promise<T | undefined>;
+  run(sql: string, params?: SqlParam[]): Promise<{ rowCount: number }>;
+  exec(sql: string): Promise<void>;
+  close(): Promise<void>;
 }
 
-function runMigrations(db: DatabaseSync): void {
-  db.exec(`
+export function toPgPlaceholders(sql: string): string {
+  let index = 1;
+  let inSingleQuote = false;
+  let out = "";
+
+  for (let i = 0; i < sql.length; i += 1) {
+    const ch = sql[i];
+    if (ch === "'") {
+      if (inSingleQuote && sql[i + 1] === "'") {
+        out += "''";
+        i += 1;
+        continue;
+      }
+      inSingleQuote = !inSingleQuote;
+      out += ch;
+      continue;
+    }
+
+    if (ch === "?" && !inSingleQuote) {
+      out += `$${index++}`;
+    } else {
+      out += ch;
+    }
+  }
+
+  return out;
+}
+
+class SqliteClient implements DatabaseClient {
+  readonly dialect: DbDialect = "sqlite";
+
+  constructor(private readonly db: DatabaseSync) {}
+
+  async all<T = Record<string, unknown>>(
+    sql: string,
+    params: SqlParam[] = []
+  ): Promise<T[]> {
+    return this.db.prepare(sql).all(...params) as T[];
+  }
+
+  async get<T = Record<string, unknown>>(
+    sql: string,
+    params: SqlParam[] = []
+  ): Promise<T | undefined> {
+    return this.db.prepare(sql).get(...params) as T | undefined;
+  }
+
+  async run(sql: string, params: SqlParam[] = []): Promise<{ rowCount: number }> {
+    const res = this.db.prepare(sql).run(...params);
+    return { rowCount: Number(res.changes ?? 0) };
+  }
+
+  async exec(sql: string): Promise<void> {
+    this.db.exec(sql);
+  }
+
+  async close(): Promise<void> {
+    this.db.close();
+  }
+}
+
+class PgClient implements DatabaseClient {
+  readonly dialect: DbDialect = "postgres";
+
+  constructor(private readonly pool: Pool) {}
+
+  async all<T = Record<string, unknown>>(
+    sql: string,
+    params: SqlParam[] = []
+  ): Promise<T[]> {
+    const res = await this.pool.query(toPgPlaceholders(sql), params);
+    return res.rows as T[];
+  }
+
+  async get<T = Record<string, unknown>>(
+    sql: string,
+    params: SqlParam[] = []
+  ): Promise<T | undefined> {
+    const res = await this.pool.query(toPgPlaceholders(sql), params);
+    return res.rows[0] as T | undefined;
+  }
+
+  async run(sql: string, params: SqlParam[] = []): Promise<{ rowCount: number }> {
+    const res = await this.pool.query(toPgPlaceholders(sql), params);
+    return { rowCount: res.rowCount ?? 0 };
+  }
+
+  async exec(sql: string): Promise<void> {
+    await this.pool.query(sql);
+  }
+
+  async close(): Promise<void> {
+    await this.pool.end();
+  }
+}
+
+export async function openDatabase(
+  options: string | { databaseUrl?: string | null; dbPath?: string }
+): Promise<DatabaseClient> {
+  const databaseUrl =
+    typeof options === "string" ? null : options.databaseUrl?.trim() || null;
+  const dbPath =
+    typeof options === "string" ? options : options.dbPath?.trim() || "data/bot.db";
+
+  let client: DatabaseClient;
+
+  if (databaseUrl) {
+    const isLocal =
+      databaseUrl.includes("localhost") || databaseUrl.includes("127.0.0.1");
+    const pool = new Pool({
+      connectionString: databaseUrl,
+      ssl: isLocal ? false : { rejectUnauthorized: false },
+      max: 10,
+    });
+    await pool.query("SELECT 1");
+    client = new PgClient(pool);
+  } else {
+    if (dbPath !== ":memory:") {
+      const dir = path.dirname(path.resolve(dbPath));
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    const db = new DatabaseSync(dbPath);
+    db.exec("PRAGMA journal_mode = WAL;");
+    db.exec("PRAGMA foreign_keys = ON;");
+    db.exec("PRAGMA busy_timeout = 5000;");
+    client = new SqliteClient(db);
+  }
+
+  await runMigrations(client);
+  return client;
+}
+
+async function runMigrations(db: DatabaseClient): Promise<void> {
+  const intIdType = db.dialect === "postgres" ? "BIGINT" : "INTEGER";
+  const autoIdType =
+    db.dialect === "postgres"
+      ? "SERIAL PRIMARY KEY"
+      : "INTEGER PRIMARY KEY AUTOINCREMENT";
+
+  await db.exec(`
     CREATE TABLE IF NOT EXISTS admins (
-      user_id INTEGER PRIMARY KEY,
+      user_id ${intIdType} PRIMARY KEY,
       username TEXT,
       full_name TEXT,
       is_super INTEGER NOT NULL DEFAULT 0,
-      added_by INTEGER,
+      added_by ${intIdType},
       created_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS required_targets (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${autoIdType},
       chat_id TEXT NOT NULL UNIQUE,
       title TEXT NOT NULL,
       username TEXT,
@@ -48,7 +185,7 @@ function runMigrations(db: DatabaseSync): void {
       chat_type TEXT NOT NULL,
       is_active INTEGER NOT NULL DEFAULT 1,
       bot_is_admin INTEGER NOT NULL DEFAULT 1,
-      added_by INTEGER,
+      added_by ${intIdType},
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -77,10 +214,10 @@ function runMigrations(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS restricted_users (
       group_chat_id TEXT NOT NULL,
-      user_id INTEGER NOT NULL,
+      user_id ${intIdType} NOT NULL,
       full_name TEXT,
       username TEXT,
-      warning_message_id INTEGER,
+      warning_message_id ${intIdType},
       last_warned_at TEXT NOT NULL,
       is_muted INTEGER NOT NULL DEFAULT 1,
       PRIMARY KEY (group_chat_id, user_id)
@@ -92,39 +229,50 @@ function runMigrations(db: DatabaseSync): void {
     );
 
     CREATE TABLE IF NOT EXISTS audit_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      id ${autoIdType},
       event_type TEXT NOT NULL,
       group_chat_id TEXT,
-      user_id INTEGER,
+      user_id ${intIdType},
       details TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS stats (
       key TEXT PRIMARY KEY,
-      value INTEGER NOT NULL DEFAULT 0
+      value ${intIdType} NOT NULL DEFAULT 0
     );
 
     CREATE INDEX IF NOT EXISTS idx_restricted_user ON restricted_users(user_id, is_muted);
     CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
   `);
 
-  const insertSetting = db.prepare(
-    "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)"
-  );
-  insertSetting.run("enforcement_mode", "mute_and_delete");
-  insertSetting.run("warning_template", DEFAULT_WARNING_TEMPLATE);
-  db.prepare(
-    "UPDATE settings SET value = ? WHERE key = 'warning_template' AND value = ?"
-  ).run(DEFAULT_WARNING_TEMPLATE, LEGACY_WARNING_TEMPLATE);
-  insertSetting.run("auto_delete_seconds", "120");
-  insertSetting.run("warn_on_join", "true");
+  const defaults: Array<[string, string]> = [
+    ["enforcement_mode", "mute_and_delete"],
+    ["warning_template", DEFAULT_WARNING_TEMPLATE],
+    ["auto_delete_seconds", "120"],
+    ["warn_on_join", "true"],
+  ];
+  for (const [k, v] of defaults) {
+    await db.run(
+      "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING",
+      [k, v]
+    );
+  }
 
-  const insertStat = db.prepare(
-    "INSERT OR IGNORE INTO stats (key, value) VALUES (?, 0)"
+  await db.run(
+    "UPDATE settings SET value = ? WHERE key = 'warning_template' AND value = ?",
+    [DEFAULT_WARNING_TEMPLATE, LEGACY_WARNING_TEMPLATE]
   );
-  insertStat.run("blocked_messages");
-  insertStat.run("muted_users");
-  insertStat.run("verified_users");
-  insertStat.run("auto_unmuted_users");
+
+  for (const key of [
+    "blocked_messages",
+    "muted_users",
+    "verified_users",
+    "auto_unmuted_users",
+  ]) {
+    await db.run(
+      "INSERT INTO stats (key, value) VALUES (?, 0) ON CONFLICT (key) DO NOTHING",
+      [key]
+    );
+  }
 }

@@ -32,7 +32,7 @@ export function registerBotHandlers(
     if (!ctx.from) return;
 
     if (ctx.chat?.type !== "private") {
-      if (repo.isAdmin(ctx.from.id)) {
+      if (await repo.isAdmin(ctx.from.id)) {
         const kb = new InlineKeyboard().url(
           "🔐 Admin panelni ochish",
           `https://t.me/${ctx.me.username}?start=admin`
@@ -42,7 +42,7 @@ export function registerBotHandlers(
       return;
     }
 
-    if (!repo.isAdmin(ctx.from.id)) {
+    if (!(await repo.isAdmin(ctx.from.id))) {
       await ctx.reply(
         `⛔ Sizda admin huquqi yo'q.\nSizning ID: <code>${ctx.from.id}</code>`,
         { parse_mode: "HTML" }
@@ -50,7 +50,7 @@ export function registerBotHandlers(
       return;
     }
 
-    repo.upsertAdmin({
+    await repo.upsertAdmin({
       userId: ctx.from.id,
       username: ctx.from.username ?? null,
       fullName: ctx.from.first_name ?? null,
@@ -64,7 +64,7 @@ export function registerBotHandlers(
 
     const payload = ctx.match?.trim() ?? "";
 
-    if (payload === "admin" && repo.isAdmin(ctx.from.id)) {
+    if (payload === "admin" && (await repo.isAdmin(ctx.from.id))) {
       await adminPanel.openDashboard(ctx);
       return;
     }
@@ -107,8 +107,8 @@ export function registerBotHandlers(
       return;
     }
 
-    if (repo.isAdmin(ctx.from.id)) {
-      repo.upsertAdmin({
+    if (await repo.isAdmin(ctx.from.id)) {
+      await repo.upsertAdmin({
         userId: ctx.from.id,
         username: ctx.from.username ?? null,
         fullName: ctx.from.first_name ?? null,
@@ -117,7 +117,7 @@ export function registerBotHandlers(
       return;
     }
 
-    const targets = repo.listTargets(true);
+    const targets = await repo.listTargets(true);
     if (targets.length === 0) {
       await ctx.reply(
         `Assalomu alaykum, <b>${escapeHtml(ctx.from.first_name)}</b>!\nMen guruhlarda majburiy obunani tekshiruvchi botman.`,
@@ -151,12 +151,12 @@ export function registerBotHandlers(
     const oldMember = update.old_chat_member;
 
     if (chat.type === "channel") {
-      const target = repo.getTargetByChatId(chatId);
+      const target = await repo.getTargetByChatId(chatId);
       if (target) {
         const isAdmin =
           newMember.status === "administrator" || newMember.status === "creator";
-        repo.updateTargetBotAdminStatus(chatId, isAdmin);
-        repo.addLog({
+        await repo.updateTargetBotAdminStatus(chatId, isAdmin);
+        await repo.addLog({
           eventType: "group_update",
           groupChatId: chatId,
           details: `Majburiy kanalda bot holati o'zgardi: ${chat.title ?? chatId} -> ${newMember.status}`,
@@ -181,13 +181,13 @@ export function registerBotHandlers(
       const username = "username" in chat && chat.username ? chat.username : null;
 
       // Also keep required_targets updated if this group itself is a required target
-      const targetRecord = repo.getTargetByChatId(chatId);
+      const targetRecord = await repo.getTargetByChatId(chatId);
       if (targetRecord) {
-        repo.updateTargetBotAdminStatus(chatId, botIsAdmin);
+        await repo.updateTargetBotAdminStatus(chatId, botIsAdmin);
       }
 
       if (newMember.status === "left" || newMember.status === "kicked") {
-        repo.upsertGroup({
+        await repo.upsertGroup({
           chatId,
           title,
           username,
@@ -196,7 +196,7 @@ export function registerBotHandlers(
           canRestrictMembers: false,
           memberStatus: newMember.status,
         });
-        repo.addLog({
+        await repo.addLog({
           eventType: "group_update",
           groupChatId: chatId,
           details: `Bot guruhdan chiqarildi: ${title}`,
@@ -204,7 +204,7 @@ export function registerBotHandlers(
         return;
       }
 
-      repo.upsertGroup({
+      await repo.upsertGroup({
         chatId,
         title,
         username,
@@ -220,7 +220,7 @@ export function registerBotHandlers(
         oldMember.status !== "administrator" && botIsAdmin;
 
       if (wasOutside || justBecameAdmin) {
-        repo.addLog({
+        await repo.addLog({
           eventType: "group_update",
           groupChatId: chatId,
           details: `Bot guruhga qo'shildi/yangilandi: ${title} (${newMember.status})`,
@@ -241,7 +241,7 @@ export function registerBotHandlers(
             )
             .catch(() => {});
         } else {
-          const targets = repo.getEffectiveTargetsForGroup(chatId);
+          const targets = await repo.getEffectiveTargetsForGroup(chatId);
           const msg =
             targets.length > 0
               ? `✅ <b>Majburiy obuna himoyasi faollashtirildi!</b>\nEndi guruhda yozish uchun <b>${targets.length}</b> ta kanal/guruhga obuna bo'lish talab qilinadi.`
@@ -265,7 +265,7 @@ export function registerBotHandlers(
     const wasMember = isSubscribedMember(update.old_chat_member);
 
     // 1. Check if this chat is one of our required targets
-    const target = repo.getTargetByChatId(chatId);
+    const target = await repo.getTargetByChatId(chatId);
     if (target) {
       if (isNowMember && !wasMember) {
         await subscription.handleTargetChannelJoin(user.id, chatId, user.first_name);
@@ -363,7 +363,7 @@ export function registerBotHandlers(
 
       // Refresh warning message inline keyboard with updated ✅ / ❌ statuses
       if (ctx.callbackQuery.message) {
-        const settings = repo.getSettings();
+        const settings = await repo.getSettings();
         const payload = subscription.buildWarningPayload({
           groupChatId,
           user: { id: verifyUserId, firstName: verifyFirstName },

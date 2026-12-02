@@ -5,6 +5,7 @@ dotenv.config();
 export interface BotConfig {
   botToken: string;
   superAdminIds: number[];
+  databaseUrl: string | null;
   dbPath: string;
   webEnabled: boolean;
   webPort: number;
@@ -30,6 +31,7 @@ export function loadConfig(): BotConfig {
   }
 
   const superAdminIds = parseAdminIds(process.env.ADMIN_IDS);
+  const databaseUrl = process.env.DATABASE_URL?.trim() || null;
   const dbPath = process.env.DB_PATH?.trim() || "data/bot.db";
   const webEnabled = (process.env.WEB_ENABLED ?? "true").toLowerCase() !== "false";
   const webPort = Number(process.env.PORT ?? process.env.WEB_PORT ?? 3000) || 3000;
@@ -41,6 +43,7 @@ export function loadConfig(): BotConfig {
   return {
     botToken,
     superAdminIds,
+    databaseUrl,
     dbPath,
     webEnabled,
     webPort,

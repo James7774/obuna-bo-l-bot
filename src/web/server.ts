@@ -101,17 +101,20 @@ export class WebAdminServer {
     }
 
     if (method === "GET" && pathname === "/api/state") {
-      const groups = this.options.repo.listGroups().map((g) => ({
-        ...g,
-        customTargetIds: this.options.repo.getGroupCustomTargetIds(g.chatId),
-      }));
+      const rawGroups = await this.options.repo.listGroups();
+      const groups = await Promise.all(
+        rawGroups.map(async (g) => ({
+          ...g,
+          customTargetIds: await this.options.repo.getGroupCustomTargetIds(g.chatId),
+        }))
+      );
       this.sendJson(res, 200, {
-        stats: this.options.repo.getStats(),
-        targets: this.options.repo.listTargets(false),
+        stats: await this.options.repo.getStats(),
+        targets: await this.options.repo.listTargets(false),
         groups,
-        settings: this.options.repo.getSettings(),
-        admins: this.options.repo.listAdmins(),
-        logs: this.options.repo.listLogs(40),
+        settings: await this.options.repo.getSettings(),
+        admins: await this.options.repo.listAdmins(),
+        logs: await this.options.repo.listLogs(40),
       });
       return;
     }
@@ -153,10 +156,10 @@ export class WebAdminServer {
       if (method === "PATCH") {
         const body = await this.readJsonBody(req);
         if (typeof body.isActive === "boolean") {
-          this.options.repo.setTargetActive(id, body.isActive);
+          await this.options.repo.setTargetActive(id, body.isActive);
         }
         if (typeof body.inviteLink === "string") {
-          this.options.repo.updateTargetInviteLink(
+          await this.options.repo.updateTargetInviteLink(
             id,
             body.inviteLink.trim() || null
           );
@@ -165,7 +168,7 @@ export class WebAdminServer {
         return;
       }
       if (method === "DELETE") {
-        this.options.repo.deleteTarget(id);
+        await this.options.repo.deleteTarget(id);
         this.sendJson(res, 200, { ok: true });
         return;
       }
@@ -183,10 +186,10 @@ export class WebAdminServer {
       if (segments.length === 1 && method === "PATCH") {
         const body = await this.readJsonBody(req);
         if (typeof body.isEnabled === "boolean") {
-          this.options.repo.setGroupEnabled(chatId, body.isEnabled);
+          await this.options.repo.setGroupEnabled(chatId, body.isEnabled);
         }
         if (typeof body.useGlobalTargets === "boolean") {
-          this.options.repo.setGroupUseGlobalTargets(chatId, body.useGlobalTargets);
+          await this.options.repo.setGroupUseGlobalTargets(chatId, body.useGlobalTargets);
         }
         this.sendJson(res, 200, { ok: true });
         return;
@@ -209,7 +212,7 @@ export class WebAdminServer {
 
       if (segments.length === 3 && segments[1] === "targets" && method === "POST") {
         const targetId = Number(segments[2]);
-        const enabled = this.options.repo.toggleGroupCustomTarget(chatId, targetId);
+        const enabled = await this.options.repo.toggleGroupCustomTarget(chatId, targetId);
         this.sendJson(res, 200, { enabled });
         return;
       }
@@ -218,19 +221,19 @@ export class WebAdminServer {
     if (method === "PUT" && pathname === "/api/settings") {
       const body = await this.readJsonBody(req);
       if (body.enforcementMode === "mute_and_delete" || body.enforcementMode === "delete_only") {
-        this.options.repo.updateSetting("enforcement_mode", body.enforcementMode);
+        await this.options.repo.updateSetting("enforcement_mode", body.enforcementMode);
       }
       if (typeof body.autoDeleteSeconds === "number" && body.autoDeleteSeconds >= 0) {
-        this.options.repo.updateSetting(
+        await this.options.repo.updateSetting(
           "auto_delete_seconds",
           String(Math.floor(body.autoDeleteSeconds))
         );
       }
       if (typeof body.warnOnJoin === "boolean") {
-        this.options.repo.updateSetting("warn_on_join", body.warnOnJoin ? "true" : "false");
+        await this.options.repo.updateSetting("warn_on_join", body.warnOnJoin ? "true" : "false");
       }
       if (typeof body.warningTemplate === "string" && body.warningTemplate.trim()) {
-        this.options.repo.updateSetting("warning_template", body.warningTemplate.trim());
+        await this.options.repo.updateSetting("warning_template", body.warningTemplate.trim());
       }
       this.sendJson(res, 200, { ok: true });
       return;
@@ -243,7 +246,7 @@ export class WebAdminServer {
         this.sendJson(res, 400, { error: "Yaroqli User ID kiriting" });
         return;
       }
-      this.options.repo.upsertAdmin({
+      await this.options.repo.upsertAdmin({
         userId,
         fullName: body.fullName ? String(body.fullName).trim() : null,
         isSuper: false,
@@ -254,7 +257,7 @@ export class WebAdminServer {
 
     if (method === "DELETE" && pathname.startsWith("/api/admins/")) {
       const userId = Number(pathname.slice("/api/admins/".length));
-      const resDel = this.options.repo.removeAdmin(userId);
+      const resDel = await this.options.repo.removeAdmin(userId);
       if (!resDel.removed) {
         this.sendJson(res, 400, { error: resDel.reason ?? "O'chirib bo'lmadi" });
         return;

@@ -9,11 +9,19 @@ import { WebAdminServer } from "./web/server.js";
 
 async function main(): Promise<void> {
   const config = loadConfig();
-  const db = openDatabase(config.dbPath);
+  const db = await openDatabase({
+    databaseUrl: config.databaseUrl,
+    dbPath: config.dbPath,
+  });
+  console.log(
+    db.dialect === "postgres"
+      ? "🐘 Baza: PostgreSQL (Neon) ulandi"
+      : `💾 Baza: SQLite (${config.dbPath})`
+  );
   const repo = new BotRepository(db);
 
   if (config.superAdminIds.length > 0) {
-    repo.syncSuperAdmins(config.superAdminIds);
+    await repo.syncSuperAdmins(config.superAdminIds);
   } else {
     console.warn(
       "⚠️ Diqqat: ADMIN_IDS .env da ko'rsatilmagan. Botga /myid yuborib ID ingizni oling va ADMIN_IDS ga yozing."
@@ -55,7 +63,7 @@ async function main(): Promise<void> {
 
   bot.catch((err) => {
     console.error("Bot xatoligi:", err.error);
-    repo.addLog({
+    void repo.addLog({
       eventType: "error",
       details: err.error instanceof Error ? err.error.message : String(err.error),
     });
@@ -89,7 +97,7 @@ async function main(): Promise<void> {
     subscription.dispose();
     await bot.stop();
     if (webServer) await webServer.stop();
-    db.close();
+    await db.close();
     process.exit(0);
   };
 

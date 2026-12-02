@@ -40,7 +40,7 @@ export class AdminPanelController {
   }
 
   async openDashboard(ctx: Context): Promise<void> {
-    if (!ctx.from || !this.repo.isAdmin(ctx.from.id)) {
+    if (!ctx.from || !(await this.repo.isAdmin(ctx.from.id))) {
       await ctx.reply("⛔ Sizda admin huquqi yo'q.");
       return;
     }
@@ -53,7 +53,7 @@ export class AdminPanelController {
 
   async handlePrivateMessage(ctx: Context): Promise<boolean> {
     if (!ctx.from || !ctx.message || ctx.chat?.type !== "private") return false;
-    if (!this.repo.isAdmin(ctx.from.id)) return false;
+    if (!(await this.repo.isAdmin(ctx.from.id))) return false;
 
     const text = ctx.message.text?.trim();
     if (text === BTN_TARGETS) {
@@ -91,7 +91,7 @@ export class AdminPanelController {
   async handleCallback(ctx: Context, data: string): Promise<boolean> {
     if (!data.startsWith("admin:")) return false;
 
-    if (!ctx.from || !this.repo.isAdmin(ctx.from.id)) {
+    if (!ctx.from || !(await this.repo.isAdmin(ctx.from.id))) {
       await ctx.answerCallbackQuery({
         text: "⛔ Sizda admin huquqi yo'q!",
         show_alert: true,
@@ -138,9 +138,9 @@ export class AdminPanelController {
 
     if (data.startsWith("admin:target_toggle:")) {
       const id = Number(data.slice("admin:target_toggle:".length));
-      const target = this.repo.getTargetById(id);
+      const target = await this.repo.getTargetById(id);
       if (target) {
-        this.repo.setTargetActive(id, !target.isActive);
+        await this.repo.setTargetActive(id, !target.isActive);
       }
       await this.showTargetDetail(ctx, id, true);
       return true;
@@ -161,7 +161,7 @@ export class AdminPanelController {
 
     if (data.startsWith("admin:target_check:")) {
       const id = Number(data.slice("admin:target_check:".length));
-      const target = this.repo.getTargetById(id);
+      const target = await this.repo.getTargetById(id);
       if (target) {
         await resolveAndSaveTarget(ctx.api, this.repo, ctx.me.id, {
           rawInput: target.chatId,
@@ -175,7 +175,7 @@ export class AdminPanelController {
 
     if (data.startsWith("admin:target_del_ask:")) {
       const id = Number(data.slice("admin:target_del_ask:".length));
-      const target = this.repo.getTargetById(id);
+      const target = await this.repo.getTargetById(id);
       if (!target) {
         await this.showTargetsList(ctx, true);
         return true;
@@ -194,7 +194,7 @@ export class AdminPanelController {
 
     if (data.startsWith("admin:target_del:")) {
       const id = Number(data.slice("admin:target_del:".length));
-      this.repo.deleteTarget(id);
+      await this.repo.deleteTarget(id);
       await this.showTargetsList(ctx, true);
       return true;
     }
@@ -213,9 +213,9 @@ export class AdminPanelController {
 
     if (data.startsWith("admin:group_toggle:")) {
       const chatId = data.slice("admin:group_toggle:".length);
-      const group = this.repo.getGroup(chatId);
+      const group = await this.repo.getGroup(chatId);
       if (group) {
-        this.repo.setGroupEnabled(chatId, !group.isEnabled);
+        await this.repo.setGroupEnabled(chatId, !group.isEnabled);
       }
       await this.showGroupDetail(ctx, chatId, true);
       return true;
@@ -223,9 +223,9 @@ export class AdminPanelController {
 
     if (data.startsWith("admin:group_mode:")) {
       const chatId = data.slice("admin:group_mode:".length);
-      const group = this.repo.getGroup(chatId);
+      const group = await this.repo.getGroup(chatId);
       if (group) {
-        this.repo.setGroupUseGlobalTargets(chatId, !group.useGlobalTargets);
+        await this.repo.setGroupUseGlobalTargets(chatId, !group.useGlobalTargets);
       }
       await this.showGroupDetail(ctx, chatId, true);
       return true;
@@ -242,7 +242,7 @@ export class AdminPanelController {
       const splitIdx = rest.lastIndexOf(":");
       const chatId = rest.slice(0, splitIdx);
       const targetId = Number(rest.slice(splitIdx + 1));
-      this.repo.toggleGroupCustomTarget(chatId, targetId);
+      await this.repo.toggleGroupCustomTarget(chatId, targetId);
       await this.showGroupCustomTargets(ctx, chatId, true);
       return true;
     }
@@ -262,27 +262,27 @@ export class AdminPanelController {
     }
 
     if (data === "admin:set_mode") {
-      const settings = this.repo.getSettings();
+      const settings = await this.repo.getSettings();
       const next =
         settings.enforcementMode === "mute_and_delete" ? "delete_only" : "mute_and_delete";
-      this.repo.updateSetting("enforcement_mode", next);
+      await this.repo.updateSetting("enforcement_mode", next);
       await this.showSettings(ctx, true);
       return true;
     }
 
     if (data === "admin:set_warn_join") {
-      const settings = this.repo.getSettings();
-      this.repo.updateSetting("warn_on_join", settings.warnOnJoin ? "false" : "true");
+      const settings = await this.repo.getSettings();
+      await this.repo.updateSetting("warn_on_join", settings.warnOnJoin ? "false" : "true");
       await this.showSettings(ctx, true);
       return true;
     }
 
     if (data === "admin:set_autodel") {
       const steps = [0, 30, 60, 120, 300];
-      const current = this.repo.getSettings().autoDeleteSeconds;
+      const current = (await this.repo.getSettings()).autoDeleteSeconds;
       const idx = steps.indexOf(current);
       const next = steps[(idx + 1) % steps.length];
-      this.repo.updateSetting("auto_delete_seconds", String(next));
+      await this.repo.updateSetting("auto_delete_seconds", String(next));
       await this.showSettings(ctx, true);
       return true;
     }
@@ -300,7 +300,7 @@ export class AdminPanelController {
     }
 
     if (data === "admin:set_template_reset") {
-      this.repo.updateSetting("warning_template", DEFAULT_WARNING_TEMPLATE);
+      await this.repo.updateSetting("warning_template", DEFAULT_WARNING_TEMPLATE);
       await this.showSettings(ctx, true);
       return true;
     }
@@ -326,7 +326,7 @@ export class AdminPanelController {
 
     if (data.startsWith("admin:admin_del:")) {
       const targetUserId = Number(data.slice("admin:admin_del:".length));
-      this.repo.removeAdmin(targetUserId);
+      await this.repo.removeAdmin(targetUserId);
       await this.showAdmins(ctx, true);
       return true;
     }
@@ -402,7 +402,7 @@ export class AdminPanelController {
         });
         return true;
       }
-      this.repo.updateTargetInviteLink(step.targetId, link);
+      await this.repo.updateTargetInviteLink(step.targetId, link);
       await ctx.reply("✅ Havola saqlandi!");
       await this.showTargetDetail(ctx, step.targetId, false);
       return true;
@@ -415,7 +415,7 @@ export class AdminPanelController {
         await ctx.reply("❌ Matn bo'sh bo'lishi mumkin emas.");
         return true;
       }
-      this.repo.updateSetting("warning_template", template);
+      await this.repo.updateSetting("warning_template", template);
       await ctx.reply("✅ Ogohlantirish matni yangilandi!");
       await this.showSettings(ctx, false);
       return true;
@@ -452,7 +452,7 @@ export class AdminPanelController {
         return true;
       }
 
-      this.repo.upsertAdmin({
+      await this.repo.upsertAdmin({
         userId: newAdminId,
         username,
         fullName,
@@ -474,8 +474,8 @@ export class AdminPanelController {
         return true;
       }
 
-      const groups = this.repo
-        .listGroups()
+      const groups = (await this.repo
+        .listGroups())
         .filter((g) => g.isEnabled && g.memberStatus === "administrator");
 
       let sent = 0;
@@ -499,7 +499,7 @@ export class AdminPanelController {
   }
 
   private async showTargetsList(ctx: Context, edit: boolean): Promise<void> {
-    const targets = this.repo.listTargets(false);
+    const targets = await this.repo.listTargets(false);
     const kb = new InlineKeyboard();
 
     const lines = [`📢 <b>Majburiy kanallar</b> (${targets.length} ta)`];
@@ -518,7 +518,7 @@ export class AdminPanelController {
   }
 
   private async showTargetDetail(ctx: Context, id: number, edit: boolean): Promise<void> {
-    const target = this.repo.getTargetById(id);
+    const target = await this.repo.getTargetById(id);
     if (!target) {
       await this.showTargetsList(ctx, edit);
       return;
@@ -549,7 +549,7 @@ export class AdminPanelController {
   }
 
   private async showGroupsList(ctx: Context, edit: boolean): Promise<void> {
-    const groups = this.repo.listGroups();
+    const groups = await this.repo.listGroups();
     const kb = new InlineKeyboard();
     const lines = [`👥 <b>Guruhlar</b> (${groups.length} ta)`];
 
@@ -573,13 +573,13 @@ export class AdminPanelController {
   }
 
   private async showGroupDetail(ctx: Context, chatId: string, edit: boolean): Promise<void> {
-    const group = this.repo.getGroup(chatId);
+    const group = await this.repo.getGroup(chatId);
     if (!group) {
       await this.showGroupsList(ctx, edit);
       return;
     }
 
-    const customIds = this.repo.getGroupCustomTargetIds(chatId);
+    const customIds = await this.repo.getGroupCustomTargetIds(chatId);
     const lines = [
       `👥 <b>${escapeHtml(group.title)}</b>`,
       "",
@@ -624,14 +624,14 @@ export class AdminPanelController {
     chatId: string,
     edit: boolean
   ): Promise<void> {
-    const group = this.repo.getGroup(chatId);
+    const group = await this.repo.getGroup(chatId);
     if (!group) {
       await this.showGroupsList(ctx, edit);
       return;
     }
 
-    const targets = this.repo.listTargets(false);
-    const selected = new Set(this.repo.getGroupCustomTargetIds(chatId));
+    const targets = await this.repo.listTargets(false);
+    const selected = new Set(await this.repo.getGroupCustomTargetIds(chatId));
     const kb = new InlineKeyboard();
 
     for (const t of targets) {
@@ -649,7 +649,7 @@ export class AdminPanelController {
   }
 
   private async showSettings(ctx: Context, edit: boolean): Promise<void> {
-    const s = this.repo.getSettings();
+    const s = await this.repo.getSettings();
     const timerLabel =
       s.autoDeleteSeconds === 0
         ? "O'chmasin"
@@ -684,7 +684,7 @@ export class AdminPanelController {
   }
 
   private async showAdmins(ctx: Context, edit: boolean): Promise<void> {
-    const admins = this.repo.listAdmins();
+    const admins = await this.repo.listAdmins();
     const kb = new InlineKeyboard();
     const lines = ["👮 <b>Adminlar</b>", ""];
 

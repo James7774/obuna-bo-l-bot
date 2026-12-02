@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseChatIdentifierAndLink } from "../src/bot/targetResolver.js";
-import { openDatabase } from "../src/db/database.js";
+import { openDatabase, toPgPlaceholders } from "../src/db/database.js";
 import { BotRepository } from "../src/db/repositories.js";
 import {
   ChatInfo,
@@ -62,6 +62,13 @@ function createMockGateway() {
   };
 }
 
+test("toPgPlaceholders converts ? to $1, $2 while ignoring string literals", () => {
+  assert.equal(
+    toPgPlaceholders("SELECT * FROM t WHERE a = ? AND b = '?' AND c = ?"),
+    "SELECT * FROM t WHERE a = $1 AND b = '?' AND c = $2"
+  );
+});
+
 test("parseChatIdentifierAndLink parses usernames, t.me links, and ID + invite", () => {
   assert.deepEqual(parseChatIdentifierAndLink("@mychannel"), {
     chatIdentifier: "@mychannel",
@@ -82,20 +89,20 @@ test("parseChatIdentifierAndLink parses usernames, t.me links, and ID + invite",
   );
 });
 
-test("BotRepository manages admins, targets, groups, and custom overrides", () => {
-  const db = openDatabase(":memory:");
+test("BotRepository manages admins, targets, groups, and custom overrides", async () => {
+  const db = await openDatabase(":memory:");
   const repo = new BotRepository(db);
 
-  repo.syncSuperAdmins([111]);
-  assert.equal(repo.isAdmin(111), true);
-  assert.equal(repo.removeAdmin(111).removed, false);
+  await repo.syncSuperAdmins([6616832324]);
+  assert.equal(await repo.isAdmin(6616832324), true);
+  assert.equal((await repo.removeAdmin(6616832324)).removed, false);
 
-  repo.upsertAdmin({ userId: 222, username: "mod", addedBy: 111 });
-  assert.equal(repo.isAdmin(222), true);
-  assert.equal(repo.removeAdmin(222).removed, true);
-  assert.equal(repo.isAdmin(222), false);
+  await repo.upsertAdmin({ userId: 222, username: "mod", addedBy: 6616832324 });
+  assert.equal(await repo.isAdmin(222), true);
+  assert.equal((await repo.removeAdmin(222)).removed, true);
+  assert.equal(await repo.isAdmin(222), false);
 
-  const t1 = repo.upsertTarget({
+  const t1 = await repo.upsertTarget({
     chatId: "-1001",
     title: "Kanal 1",
     username: "kanal1",
@@ -103,7 +110,7 @@ test("BotRepository manages admins, targets, groups, and custom overrides", () =
     chatType: "channel",
     botIsAdmin: true,
   });
-  const t2 = repo.upsertTarget({
+  const t2 = await repo.upsertTarget({
     chatId: "-1002",
     title: "Kanal 2",
     username: "kanal2",
@@ -112,7 +119,7 @@ test("BotRepository manages admins, targets, groups, and custom overrides", () =
     botIsAdmin: true,
   });
 
-  repo.upsertGroup({
+  await repo.upsertGroup({
     chatId: "-10099",
     title: "Guruh",
     botIsAdmin: true,
@@ -121,26 +128,26 @@ test("BotRepository manages admins, targets, groups, and custom overrides", () =
     memberStatus: "administrator",
   });
 
-  assert.equal(repo.getEffectiveTargetsForGroup("-10099").length, 2);
-  repo.setGroupUseGlobalTargets("-10099", false);
-  assert.equal(repo.getEffectiveTargetsForGroup("-10099").length, 0);
+  assert.equal((await repo.getEffectiveTargetsForGroup("-10099")).length, 2);
+  await repo.setGroupUseGlobalTargets("-10099", false);
+  assert.equal((await repo.getEffectiveTargetsForGroup("-10099")).length, 0);
 
-  repo.toggleGroupCustomTarget("-10099", t2.id);
-  const custom = repo.getEffectiveTargetsForGroup("-10099");
+  await repo.toggleGroupCustomTarget("-10099", t2.id);
+  const custom = await repo.getEffectiveTargetsForGroup("-10099");
   assert.equal(custom.length, 1);
   assert.equal(custom[0].id, t2.id);
   assert.notEqual(custom[0].id, t1.id);
 
-  db.close();
+  await db.close();
 });
 
 test("SubscriptionService blocks unsubscribed user, mutes, then unmutes on verify", async () => {
-  const db = openDatabase(":memory:");
+  const db = await openDatabase(":memory:");
   const repo = new BotRepository(db);
   const mock = createMockGateway();
   const service = new SubscriptionService(repo, mock.gateway, 30);
 
-  repo.upsertTarget({
+  await repo.upsertTarget({
     chatId: "-10010",
     title: "Rasmiy Kanal",
     username: "rasmiy_kanal",
@@ -148,7 +155,7 @@ test("SubscriptionService blocks unsubscribed user, mutes, then unmutes on verif
     chatType: "channel",
     botIsAdmin: true,
   });
-  repo.upsertGroup({
+  await repo.upsertGroup({
     chatId: "-10020",
     title: "Asosiy Guruh",
     botIsAdmin: true,
@@ -193,19 +200,19 @@ test("SubscriptionService blocks unsubscribed user, mutes, then unmutes on verif
   assert.equal(vOk.unmuted, true);
   assert.equal(mock.restrictedCalls.at(-1)?.permissions.can_send_messages, true);
   assert.equal(mock.deletedMessages.some((d) => d.messageId === 500), true);
-  assert.equal(repo.getRestrictedUser("-10020", 5001), null);
+  assert.equal(await repo.getRestrictedUser("-10020", 5001), null);
 
   service.dispose();
-  db.close();
+  await db.close();
 });
 
 test("SubscriptionService exempts group admins & anonymous admins and auto-unmutes on channel join", async () => {
-  const db = openDatabase(":memory:");
+  const db = await openDatabase(":memory:");
   const repo = new BotRepository(db);
   const mock = createMockGateway();
   const service = new SubscriptionService(repo, mock.gateway, 30);
 
-  repo.upsertTarget({
+  await repo.upsertTarget({
     chatId: "-10010",
     title: "Kanal",
     username: "kanal",
@@ -213,7 +220,7 @@ test("SubscriptionService exempts group admins & anonymous admins and auto-unmut
     chatType: "channel",
     botIsAdmin: true,
   });
-  repo.upsertGroup({
+  await repo.upsertGroup({
     chatId: "-10020",
     title: "Guruh",
     botIsAdmin: true,
@@ -246,15 +253,15 @@ test("SubscriptionService exempts group admins & anonymous admins and auto-unmut
     messageId: 12,
     user: { id: 5002, firstName: "Vali", isBot: false },
   });
-  assert.equal(repo.listRestrictedGroupsForUser(5002).length, 1);
+  assert.equal((await repo.listRestrictedGroupsForUser(5002)).length, 1);
 
   // User joins channel -> chat_member triggers handleTargetChannelJoin -> auto-unmuted!
   mock.members.set("-10010:5002", { status: "member" });
   const unmutedCount = await service.handleTargetChannelJoin(5002, "-10010", "Vali");
   assert.equal(unmutedCount, 1);
-  assert.equal(repo.listRestrictedGroupsForUser(5002).length, 0);
-  assert.equal(repo.getStats().autoUnmutedUsers, 1);
+  assert.equal((await repo.listRestrictedGroupsForUser(5002)).length, 0);
+  assert.equal((await repo.getStats()).autoUnmutedUsers, 1);
 
   service.dispose();
-  db.close();
+  await db.close();
 });

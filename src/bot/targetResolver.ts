@@ -115,7 +115,7 @@ export async function resolveAndSaveTarget(
         ? "group"
         : "supergroup";
 
-    const target = repo.upsertTarget({
+    const target = await repo.upsertTarget({
       chatId: String(chat.id),
       title,
       username,
@@ -125,7 +125,7 @@ export async function resolveAndSaveTarget(
       addedBy: input.addedBy ?? null,
     });
 
-    repo.addLog({
+    await repo.addLog({
       eventType: "admin_action",
       groupChatId: target.chatId,
       userId: input.addedBy ?? null,
@@ -184,7 +184,7 @@ export async function refreshGroupMetadata(
       groupChatId;
     const username = "username" in chat && chat.username ? chat.username : null;
 
-    repo.upsertGroup({
+    await repo.upsertGroup({
       chatId: String(chat.id),
       title,
       username,

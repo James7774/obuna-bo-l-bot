@@ -1,5 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
-import { DEFAULT_WARNING_TEMPLATE } from "./database.js";
+import { DatabaseClient, DEFAULT_WARNING_TEMPLATE } from "./database.js";
 
 export type EnforcementMode = "mute_and_delete" | "delete_only";
 
@@ -83,138 +82,139 @@ function nowIso(): string {
 }
 
 export class BotRepository {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseClient) {}
 
   // ==================== ADMINS ====================
 
-  syncSuperAdmins(superAdminIds: number[]): void {
-    const stmt = this.db.prepare(`
-      INSERT INTO admins (user_id, is_super, created_at)
-      VALUES (?, 1, ?)
-      ON CONFLICT(user_id) DO UPDATE SET is_super = 1
-    `);
+  async syncSuperAdmins(superAdminIds: number[]): Promise<void> {
     const ts = nowIso();
     for (const id of superAdminIds) {
-      stmt.run(id, ts);
+      await this.db.run(
+        `INSERT INTO admins (user_id, is_super, created_at)
+         VALUES (?, 1, ?)
+         ON CONFLICT(user_id) DO UPDATE SET is_super = 1`,
+        [id, ts]
+      );
     }
   }
 
-  isAdmin(userId: number): boolean {
-    const row = this.db
-      .prepare("SELECT 1 AS ok FROM admins WHERE user_id = ?")
-      .get(userId) as { ok?: number } | undefined;
+  async isAdmin(userId: number): Promise<boolean> {
+    const row = await this.db.get<{ ok?: number }>(
+      "SELECT 1 AS ok FROM admins WHERE user_id = ?",
+      [userId]
+    );
     return Boolean(row?.ok);
   }
 
-  listAdmins(): AdminRecord[] {
-    const rows = this.db
-      .prepare(
-        "SELECT user_id, username, full_name, is_super, added_by, created_at FROM admins ORDER BY is_super DESC, created_at ASC"
-      )
-      .all() as Array<{
-      user_id: number;
+  async listAdmins(): Promise<AdminRecord[]> {
+    const rows = await this.db.all<{
+      user_id: number | string;
       username: string | null;
       full_name: string | null;
       is_super: number;
-      added_by: number | null;
+      added_by: number | string | null;
       created_at: string;
-    }>;
+    }>(
+      "SELECT user_id, username, full_name, is_super, added_by, created_at FROM admins ORDER BY is_super DESC, created_at ASC"
+    );
 
     return rows.map((r) => ({
-      userId: r.user_id,
+      userId: Number(r.user_id),
       username: r.username,
       fullName: r.full_name,
-      isSuper: r.is_super === 1,
-      addedBy: r.added_by,
+      isSuper: Number(r.is_super) === 1,
+      addedBy: r.added_by !== null && r.added_by !== undefined ? Number(r.added_by) : null,
       createdAt: r.created_at,
     }));
   }
 
-  upsertAdmin(params: {
+  async upsertAdmin(params: {
     userId: number;
     username?: string | null;
     fullName?: string | null;
     isSuper?: boolean;
     addedBy?: number | null;
-  }): void {
-    const existing = this.db
-      .prepare("SELECT is_super FROM admins WHERE user_id = ?")
-      .get(params.userId) as { is_super: number } | undefined;
+  }): Promise<void> {
+    const existing = await this.db.get<{ is_super: number }>(
+      "SELECT is_super FROM admins WHERE user_id = ?",
+      [params.userId]
+    );
 
     if (existing) {
-      this.db
-        .prepare(
-          `UPDATE admins
-           SET username = COALESCE(?, username),
-               full_name = COALESCE(?, full_name),
-               is_super = CASE WHEN ? = 1 THEN 1 ELSE is_super END
-           WHERE user_id = ?`
-        )
-        .run(
+      await this.db.run(
+        `UPDATE admins
+         SET username = COALESCE(?, username),
+             full_name = COALESCE(?, full_name),
+             is_super = CASE WHEN ? = 1 THEN 1 ELSE is_super END
+         WHERE user_id = ?`,
+        [
           params.username ?? null,
           params.fullName ?? null,
           params.isSuper ? 1 : 0,
-          params.userId
-        );
+          params.userId,
+        ]
+      );
       return;
     }
 
-    this.db
-      .prepare(
-        `INSERT INTO admins (user_id, username, full_name, is_super, added_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      )
-      .run(
+    await this.db.run(
+      `INSERT INTO admins (user_id, username, full_name, is_super, added_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [
         params.userId,
         params.username ?? null,
         params.fullName ?? null,
         params.isSuper ? 1 : 0,
         params.addedBy ?? null,
-        nowIso()
-      );
+        nowIso(),
+      ]
+    );
   }
 
-  removeAdmin(userId: number): { removed: boolean; reason?: string } {
-    const row = this.db
-      .prepare("SELECT is_super FROM admins WHERE user_id = ?")
-      .get(userId) as { is_super: number } | undefined;
+  async removeAdmin(userId: number): Promise<{ removed: boolean; reason?: string }> {
+    const row = await this.db.get<{ is_super: number }>(
+      "SELECT is_super FROM admins WHERE user_id = ?",
+      [userId]
+    );
 
     if (!row) {
       return { removed: false, reason: "Admin topilmadi" };
     }
-    if (row.is_super === 1) {
+    if (Number(row.is_super) === 1) {
       return { removed: false, reason: "Super adminni o'chirib bo'lmaydi" };
     }
 
-    this.db.prepare("DELETE FROM admins WHERE user_id = ?").run(userId);
+    await this.db.run("DELETE FROM admins WHERE user_id = ?", [userId]);
     return { removed: true };
   }
 
   // ==================== REQUIRED TARGETS ====================
 
-  listTargets(onlyActive = false): RequiredTarget[] {
+  async listTargets(onlyActive = false): Promise<RequiredTarget[]> {
     const sql = onlyActive
       ? "SELECT * FROM required_targets WHERE is_active = 1 ORDER BY id ASC"
       : "SELECT * FROM required_targets ORDER BY id ASC";
-    const rows = this.db.prepare(sql).all() as Array<Record<string, unknown>>;
+    const rows = await this.db.all<Record<string, unknown>>(sql);
     return rows.map(mapTarget);
   }
 
-  getTargetById(id: number): RequiredTarget | null {
-    const row = this.db
-      .prepare("SELECT * FROM required_targets WHERE id = ?")
-      .get(id) as Record<string, unknown> | undefined;
+  async getTargetById(id: number): Promise<RequiredTarget | null> {
+    const row = await this.db.get<Record<string, unknown>>(
+      "SELECT * FROM required_targets WHERE id = ?",
+      [id]
+    );
     return row ? mapTarget(row) : null;
   }
 
-  getTargetByChatId(chatId: string): RequiredTarget | null {
-    const row = this.db
-      .prepare("SELECT * FROM required_targets WHERE chat_id = ?")
-      .get(chatId) as Record<string, unknown> | undefined;
+  async getTargetByChatId(chatId: string): Promise<RequiredTarget | null> {
+    const row = await this.db.get<Record<string, unknown>>(
+      "SELECT * FROM required_targets WHERE chat_id = ?",
+      [chatId]
+    );
     return row ? mapTarget(row) : null;
   }
 
-  upsertTarget(params: {
+  async upsertTarget(params: {
     chatId: string;
     title: string;
     username?: string | null;
@@ -222,42 +222,40 @@ export class BotRepository {
     chatType: "channel" | "group" | "supergroup";
     botIsAdmin: boolean;
     addedBy?: number | null;
-  }): RequiredTarget {
+  }): Promise<RequiredTarget> {
     const ts = nowIso();
-    const existing = this.getTargetByChatId(params.chatId);
+    const existing = await this.getTargetByChatId(params.chatId);
 
     if (existing) {
-      this.db
-        .prepare(
-          `UPDATE required_targets
-           SET title = ?,
-               username = ?,
-               invite_link = COALESCE(?, invite_link),
-               chat_type = ?,
-               bot_is_admin = ?,
-               is_active = 1,
-               updated_at = ?
-           WHERE chat_id = ?`
-        )
-        .run(
+      await this.db.run(
+        `UPDATE required_targets
+         SET title = ?,
+             username = ?,
+             invite_link = COALESCE(?, invite_link),
+             chat_type = ?,
+             bot_is_admin = ?,
+             is_active = 1,
+             updated_at = ?
+         WHERE chat_id = ?`,
+        [
           params.title,
           params.username ?? null,
           params.inviteLink ?? null,
           params.chatType,
           params.botIsAdmin ? 1 : 0,
           ts,
-          params.chatId
-        );
-      return this.getTargetByChatId(params.chatId)!;
+          params.chatId,
+        ]
+      );
+      return (await this.getTargetByChatId(params.chatId))!;
     }
 
-    const res = this.db
-      .prepare(
-        `INSERT INTO required_targets
-         (chat_id, title, username, invite_link, chat_type, is_active, bot_is_admin, added_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
-      )
-      .run(
+    const inserted = await this.db.get<{ id: number | string }>(
+      `INSERT INTO required_targets
+       (chat_id, title, username, invite_link, chat_type, is_active, bot_is_admin, added_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+       RETURNING id`,
+      [
         params.chatId,
         params.title,
         params.username ?? null,
@@ -266,52 +264,57 @@ export class BotRepository {
         params.botIsAdmin ? 1 : 0,
         params.addedBy ?? null,
         ts,
-        ts
-      );
+        ts,
+      ]
+    );
 
-    return this.getTargetById(Number(res.lastInsertRowid))!;
+    return (await this.getTargetById(Number(inserted!.id)))!;
   }
 
-  setTargetActive(id: number, active: boolean): void {
-    this.db
-      .prepare("UPDATE required_targets SET is_active = ?, updated_at = ? WHERE id = ?")
-      .run(active ? 1 : 0, nowIso(), id);
+  async setTargetActive(id: number, active: boolean): Promise<void> {
+    await this.db.run(
+      "UPDATE required_targets SET is_active = ?, updated_at = ? WHERE id = ?",
+      [active ? 1 : 0, nowIso(), id]
+    );
   }
 
-  updateTargetInviteLink(id: number, inviteLink: string | null): void {
-    this.db
-      .prepare("UPDATE required_targets SET invite_link = ?, updated_at = ? WHERE id = ?")
-      .run(inviteLink, nowIso(), id);
+  async updateTargetInviteLink(id: number, inviteLink: string | null): Promise<void> {
+    await this.db.run(
+      "UPDATE required_targets SET invite_link = ?, updated_at = ? WHERE id = ?",
+      [inviteLink, nowIso(), id]
+    );
   }
 
-  updateTargetBotAdminStatus(chatId: string, botIsAdmin: boolean): void {
-    this.db
-      .prepare("UPDATE required_targets SET bot_is_admin = ?, updated_at = ? WHERE chat_id = ?")
-      .run(botIsAdmin ? 1 : 0, nowIso(), chatId);
+  async updateTargetBotAdminStatus(chatId: string, botIsAdmin: boolean): Promise<void> {
+    await this.db.run(
+      "UPDATE required_targets SET bot_is_admin = ?, updated_at = ? WHERE chat_id = ?",
+      [botIsAdmin ? 1 : 0, nowIso(), chatId]
+    );
   }
 
-  deleteTarget(id: number): boolean {
-    const res = this.db.prepare("DELETE FROM required_targets WHERE id = ?").run(id);
-    return res.changes > 0;
+  async deleteTarget(id: number): Promise<boolean> {
+    const res = await this.db.run("DELETE FROM required_targets WHERE id = ?", [id]);
+    return res.rowCount > 0;
   }
 
   // ==================== MANAGED GROUPS ====================
 
-  listGroups(): ManagedGroup[] {
-    const rows = this.db
-      .prepare("SELECT * FROM managed_groups ORDER BY updated_at DESC")
-      .all() as Array<Record<string, unknown>>;
+  async listGroups(): Promise<ManagedGroup[]> {
+    const rows = await this.db.all<Record<string, unknown>>(
+      "SELECT * FROM managed_groups ORDER BY updated_at DESC"
+    );
     return rows.map(mapGroup);
   }
 
-  getGroup(chatId: string): ManagedGroup | null {
-    const row = this.db
-      .prepare("SELECT * FROM managed_groups WHERE chat_id = ?")
-      .get(chatId) as Record<string, unknown> | undefined;
+  async getGroup(chatId: string): Promise<ManagedGroup | null> {
+    const row = await this.db.get<Record<string, unknown>>(
+      "SELECT * FROM managed_groups WHERE chat_id = ?",
+      [chatId]
+    );
     return row ? mapGroup(row) : null;
   }
 
-  upsertGroup(params: {
+  async upsertGroup(params: {
     chatId: string;
     title: string;
     username?: string | null;
@@ -320,24 +323,22 @@ export class BotRepository {
     canRestrictMembers: boolean;
     memberStatus: string;
     defaultEnabled?: boolean;
-  }): ManagedGroup {
+  }): Promise<ManagedGroup> {
     const ts = nowIso();
-    const existing = this.getGroup(params.chatId);
+    const existing = await this.getGroup(params.chatId);
 
     if (existing) {
-      this.db
-        .prepare(
-          `UPDATE managed_groups
-           SET title = ?,
-               username = ?,
-               bot_is_admin = ?,
-               can_delete_messages = ?,
-               can_restrict_members = ?,
-               member_status = ?,
-               updated_at = ?
-           WHERE chat_id = ?`
-        )
-        .run(
+      await this.db.run(
+        `UPDATE managed_groups
+         SET title = ?,
+             username = ?,
+             bot_is_admin = ?,
+             can_delete_messages = ?,
+             can_restrict_members = ?,
+             member_status = ?,
+             updated_at = ?
+         WHERE chat_id = ?`,
+        [
           params.title,
           params.username ?? null,
           params.botIsAdmin ? 1 : 0,
@@ -345,18 +346,17 @@ export class BotRepository {
           params.canRestrictMembers ? 1 : 0,
           params.memberStatus,
           ts,
-          params.chatId
-        );
-      return this.getGroup(params.chatId)!;
+          params.chatId,
+        ]
+      );
+      return (await this.getGroup(params.chatId))!;
     }
 
-    this.db
-      .prepare(
-        `INSERT INTO managed_groups
-         (chat_id, title, username, is_enabled, use_global_targets, bot_is_admin, can_delete_messages, can_restrict_members, member_status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
+    await this.db.run(
+      `INSERT INTO managed_groups
+       (chat_id, title, username, is_enabled, use_global_targets, bot_is_admin, can_delete_messages, can_restrict_members, member_status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+      [
         params.chatId,
         params.title,
         params.username ?? null,
@@ -366,68 +366,70 @@ export class BotRepository {
         params.canRestrictMembers ? 1 : 0,
         params.memberStatus,
         ts,
-        ts
-      );
-    return this.getGroup(params.chatId)!;
+        ts,
+      ]
+    );
+    return (await this.getGroup(params.chatId))!;
   }
 
-  setGroupEnabled(chatId: string, enabled: boolean): void {
-    this.db
-      .prepare("UPDATE managed_groups SET is_enabled = ?, updated_at = ? WHERE chat_id = ?")
-      .run(enabled ? 1 : 0, nowIso(), chatId);
+  async setGroupEnabled(chatId: string, enabled: boolean): Promise<void> {
+    await this.db.run(
+      "UPDATE managed_groups SET is_enabled = ?, updated_at = ? WHERE chat_id = ?",
+      [enabled ? 1 : 0, nowIso(), chatId]
+    );
   }
 
-  setGroupUseGlobalTargets(chatId: string, useGlobal: boolean): void {
-    this.db
-      .prepare(
-        "UPDATE managed_groups SET use_global_targets = ?, updated_at = ? WHERE chat_id = ?"
-      )
-      .run(useGlobal ? 1 : 0, nowIso(), chatId);
+  async setGroupUseGlobalTargets(chatId: string, useGlobal: boolean): Promise<void> {
+    await this.db.run(
+      "UPDATE managed_groups SET use_global_targets = ?, updated_at = ? WHERE chat_id = ?",
+      [useGlobal ? 1 : 0, nowIso(), chatId]
+    );
   }
 
-  deleteGroup(chatId: string): void {
-    this.db.prepare("DELETE FROM managed_groups WHERE chat_id = ?").run(chatId);
+  async deleteGroup(chatId: string): Promise<void> {
+    await this.db.run("DELETE FROM managed_groups WHERE chat_id = ?", [chatId]);
   }
 
-  getGroupCustomTargetIds(groupChatId: string): number[] {
-    const rows = this.db
-      .prepare("SELECT target_id FROM group_targets WHERE group_chat_id = ?")
-      .all(groupChatId) as Array<{ target_id: number }>;
-    return rows.map((r) => r.target_id);
+  async getGroupCustomTargetIds(groupChatId: string): Promise<number[]> {
+    const rows = await this.db.all<{ target_id: number | string }>(
+      "SELECT target_id FROM group_targets WHERE group_chat_id = ?",
+      [groupChatId]
+    );
+    return rows.map((r) => Number(r.target_id));
   }
 
-  toggleGroupCustomTarget(groupChatId: string, targetId: number): boolean {
-    const exists = this.db
-      .prepare(
-        "SELECT 1 AS ok FROM group_targets WHERE group_chat_id = ? AND target_id = ?"
-      )
-      .get(groupChatId, targetId) as { ok?: number } | undefined;
+  async toggleGroupCustomTarget(groupChatId: string, targetId: number): Promise<boolean> {
+    const exists = await this.db.get<{ ok?: number }>(
+      "SELECT 1 AS ok FROM group_targets WHERE group_chat_id = ? AND target_id = ?",
+      [groupChatId, targetId]
+    );
 
     if (exists?.ok) {
-      this.db
-        .prepare("DELETE FROM group_targets WHERE group_chat_id = ? AND target_id = ?")
-        .run(groupChatId, targetId);
+      await this.db.run(
+        "DELETE FROM group_targets WHERE group_chat_id = ? AND target_id = ?",
+        [groupChatId, targetId]
+      );
       return false;
     }
 
-    this.db
-      .prepare("INSERT INTO group_targets (group_chat_id, target_id) VALUES (?, ?)")
-      .run(groupChatId, targetId);
+    await this.db.run(
+      "INSERT INTO group_targets (group_chat_id, target_id) VALUES (?, ?)",
+      [groupChatId, targetId]
+    );
     return true;
   }
 
-  getEffectiveTargetsForGroup(groupChatId: string): RequiredTarget[] {
-    const group = this.getGroup(groupChatId);
+  async getEffectiveTargetsForGroup(groupChatId: string): Promise<RequiredTarget[]> {
+    const group = await this.getGroup(groupChatId);
     if (group && !group.useGlobalTargets) {
-      const rows = this.db
-        .prepare(
-          `SELECT rt.*
-           FROM required_targets rt
-           INNER JOIN group_targets gt ON gt.target_id = rt.id
-           WHERE gt.group_chat_id = ? AND rt.is_active = 1
-           ORDER BY rt.id ASC`
-        )
-        .all(groupChatId) as Array<Record<string, unknown>>;
+      const rows = await this.db.all<Record<string, unknown>>(
+        `SELECT rt.*
+         FROM required_targets rt
+         INNER JOIN group_targets gt ON gt.target_id = rt.id
+         WHERE gt.group_chat_id = ? AND rt.is_active = 1
+         ORDER BY rt.id ASC`,
+        [groupChatId]
+      );
       return rows.map(mapTarget);
     }
 
@@ -436,76 +438,83 @@ export class BotRepository {
 
   // ==================== RESTRICTED USERS ====================
 
-  getRestrictedUser(groupChatId: string, userId: number): RestrictedUser | null {
-    const row = this.db
-      .prepare("SELECT * FROM restricted_users WHERE group_chat_id = ? AND user_id = ?")
-      .get(groupChatId, userId) as Record<string, unknown> | undefined;
+  async getRestrictedUser(
+    groupChatId: string,
+    userId: number
+  ): Promise<RestrictedUser | null> {
+    const row = await this.db.get<Record<string, unknown>>(
+      "SELECT * FROM restricted_users WHERE group_chat_id = ? AND user_id = ?",
+      [groupChatId, userId]
+    );
     return row ? mapRestricted(row) : null;
   }
 
-  listRestrictedGroupsForUser(userId: number): RestrictedUser[] {
-    const rows = this.db
-      .prepare(
-        "SELECT * FROM restricted_users WHERE user_id = ? AND is_muted = 1 ORDER BY last_warned_at DESC"
-      )
-      .all(userId) as Array<Record<string, unknown>>;
+  async listRestrictedGroupsForUser(userId: number): Promise<RestrictedUser[]> {
+    const rows = await this.db.all<Record<string, unknown>>(
+      "SELECT * FROM restricted_users WHERE user_id = ? AND is_muted = 1 ORDER BY last_warned_at DESC",
+      [userId]
+    );
     return rows.map(mapRestricted);
   }
 
-  upsertRestrictedUser(params: {
+  async upsertRestrictedUser(params: {
     groupChatId: string;
     userId: number;
     fullName?: string | null;
     username?: string | null;
     warningMessageId?: number | null;
     isMuted: boolean;
-  }): void {
-    this.db
-      .prepare(
-        `INSERT INTO restricted_users
-         (group_chat_id, user_id, full_name, username, warning_message_id, last_warned_at, is_muted)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(group_chat_id, user_id) DO UPDATE SET
-           full_name = COALESCE(excluded.full_name, restricted_users.full_name),
-           username = COALESCE(excluded.username, restricted_users.username),
-           warning_message_id = COALESCE(excluded.warning_message_id, restricted_users.warning_message_id),
-           last_warned_at = excluded.last_warned_at,
-           is_muted = excluded.is_muted`
-      )
-      .run(
+  }): Promise<void> {
+    await this.db.run(
+      `INSERT INTO restricted_users
+       (group_chat_id, user_id, full_name, username, warning_message_id, last_warned_at, is_muted)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(group_chat_id, user_id) DO UPDATE SET
+         full_name = COALESCE(excluded.full_name, restricted_users.full_name),
+         username = COALESCE(excluded.username, restricted_users.username),
+         warning_message_id = COALESCE(excluded.warning_message_id, restricted_users.warning_message_id),
+         last_warned_at = excluded.last_warned_at,
+         is_muted = excluded.is_muted`,
+      [
         params.groupChatId,
         params.userId,
         params.fullName ?? null,
         params.username ?? null,
         params.warningMessageId ?? null,
         nowIso(),
-        params.isMuted ? 1 : 0
-      );
+        params.isMuted ? 1 : 0,
+      ]
+    );
   }
 
-  clearRestrictedUser(groupChatId: string, userId: number): RestrictedUser | null {
-    const existing = this.getRestrictedUser(groupChatId, userId);
-    this.db
-      .prepare("DELETE FROM restricted_users WHERE group_chat_id = ? AND user_id = ?")
-      .run(groupChatId, userId);
+  async clearRestrictedUser(
+    groupChatId: string,
+    userId: number
+  ): Promise<RestrictedUser | null> {
+    const existing = await this.getRestrictedUser(groupChatId, userId);
+    await this.db.run(
+      "DELETE FROM restricted_users WHERE group_chat_id = ? AND user_id = ?",
+      [groupChatId, userId]
+    );
     return existing;
   }
 
-  clearRestrictedWarningMessage(groupChatId: string, userId: number): void {
-    this.db
-      .prepare(
-        "UPDATE restricted_users SET warning_message_id = NULL WHERE group_chat_id = ? AND user_id = ?"
-      )
-      .run(groupChatId, userId);
+  async clearRestrictedWarningMessage(
+    groupChatId: string,
+    userId: number
+  ): Promise<void> {
+    await this.db.run(
+      "UPDATE restricted_users SET warning_message_id = NULL WHERE group_chat_id = ? AND user_id = ?",
+      [groupChatId, userId]
+    );
   }
 
   // ==================== SETTINGS ====================
 
-  getSettings(): BotSettings {
-    const rows = this.db.prepare("SELECT key, value FROM settings").all() as Array<{
-      key: string;
-      value: string;
-    }>;
+  async getSettings(): Promise<BotSettings> {
+    const rows = await this.db.all<{ key: string; value: string }>(
+      "SELECT key, value FROM settings"
+    );
     const map = new Map(rows.map((r) => [r.key, r.value]));
 
     const mode = map.get("enforcement_mode");
@@ -526,28 +535,26 @@ export class BotRepository {
     };
   }
 
-  updateSetting(key: string, value: string): void {
-    this.db
-      .prepare(
-        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-      )
-      .run(key, value);
+  async updateSetting(key: string, value: string): Promise<void> {
+    await this.db.run(
+      "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      [key, value]
+    );
   }
 
   // ==================== STATS & AUDIT LOGS ====================
 
-  incrementStat(
+  async incrementStat(
     key: "blocked_messages" | "muted_users" | "verified_users" | "auto_unmuted_users",
     by = 1
-  ): void {
-    this.db
-      .prepare(
-        "INSERT INTO stats (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = value + ?"
-      )
-      .run(key, by, by);
+  ): Promise<void> {
+    await this.db.run(
+      "INSERT INTO stats (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = stats.value + excluded.value",
+      [key, by]
+    );
   }
 
-  addLog(params: {
+  async addLog(params: {
     eventType:
       | "blocked"
       | "verified"
@@ -558,80 +565,77 @@ export class BotRepository {
     groupChatId?: string | null;
     userId?: number | null;
     details: string;
-  }): void {
-    this.db
-      .prepare(
-        "INSERT INTO audit_logs (event_type, group_chat_id, user_id, details, created_at) VALUES (?, ?, ?, ?, ?)"
-      )
-      .run(
+  }): Promise<void> {
+    await this.db.run(
+      "INSERT INTO audit_logs (event_type, group_chat_id, user_id, details, created_at) VALUES (?, ?, ?, ?, ?)",
+      [
         params.eventType,
         params.groupChatId ?? null,
         params.userId ?? null,
         params.details,
-        nowIso()
-      );
+        nowIso(),
+      ]
+    );
 
-    // Keep last 500 logs to prevent unbounded database growth
-    this.db.exec(
+    await this.db.exec(
       "DELETE FROM audit_logs WHERE id NOT IN (SELECT id FROM audit_logs ORDER BY id DESC LIMIT 500)"
     );
   }
 
-  listLogs(limit = 30): AuditLog[] {
-    const rows = this.db
-      .prepare("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?")
-      .all(limit) as Array<{
-      id: number;
+  async listLogs(limit = 30): Promise<AuditLog[]> {
+    const rows = await this.db.all<{
+      id: number | string;
       event_type: string;
       group_chat_id: string | null;
-      user_id: number | null;
+      user_id: number | string | null;
       details: string;
       created_at: string;
-    }>;
+    }>("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", [limit]);
 
     return rows.map((r) => ({
-      id: r.id,
+      id: Number(r.id),
       eventType: r.event_type,
       groupChatId: r.group_chat_id,
-      userId: r.user_id,
+      userId: r.user_id !== null && r.user_id !== undefined ? Number(r.user_id) : null,
       details: r.details,
       createdAt: r.created_at,
     }));
   }
 
-  getStats(): BotStats {
-    const statRows = this.db.prepare("SELECT key, value FROM stats").all() as Array<{
-      key: string;
-      value: number;
-    }>;
-    const statMap = new Map(statRows.map((r) => [r.key, r.value]));
+  async getStats(): Promise<BotStats> {
+    const statRows = await this.db.all<{ key: string; value: number | string }>(
+      "SELECT key, value FROM stats"
+    );
+    const statMap = new Map(statRows.map((r) => [r.key, Number(r.value)]));
 
-    const targetCounts = this.db
-      .prepare(
-        "SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END), 0) AS active FROM required_targets"
-      )
-      .get() as { total: number; active: number };
+    const targetCounts = (await this.db.get<{
+      total: number | string;
+      active: number | string;
+    }>(
+      "SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END), 0) AS active FROM required_targets"
+    )) ?? { total: 0, active: 0 };
 
-    const groupCounts = this.db
-      .prepare(
-        "SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN is_enabled = 1 AND member_status = 'administrator' THEN 1 ELSE 0 END), 0) AS active FROM managed_groups"
-      )
-      .get() as { total: number; active: number };
+    const groupCounts = (await this.db.get<{
+      total: number | string;
+      active: number | string;
+    }>(
+      "SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN is_enabled = 1 AND member_status = 'administrator' THEN 1 ELSE 0 END), 0) AS active FROM managed_groups"
+    )) ?? { total: 0, active: 0 };
 
-    const mutedCount = this.db
-      .prepare("SELECT COUNT(*) AS cnt FROM restricted_users WHERE is_muted = 1")
-      .get() as { cnt: number };
+    const mutedCount = (await this.db.get<{ cnt: number | string }>(
+      "SELECT COUNT(*) AS cnt FROM restricted_users WHERE is_muted = 1"
+    )) ?? { cnt: 0 };
 
     return {
       blockedMessages: statMap.get("blocked_messages") ?? 0,
       mutedUsers: statMap.get("muted_users") ?? 0,
       verifiedUsers: statMap.get("verified_users") ?? 0,
       autoUnmutedUsers: statMap.get("auto_unmuted_users") ?? 0,
-      activeTargets: targetCounts.active,
-      totalTargets: targetCounts.total,
-      activeGroups: groupCounts.active,
-      totalGroups: groupCounts.total,
-      currentlyMutedCount: mutedCount.cnt,
+      activeTargets: Number(targetCounts.active),
+      totalTargets: Number(targetCounts.total),
+      activeGroups: Number(groupCounts.active),
+      totalGroups: Number(groupCounts.total),
+      currentlyMutedCount: Number(mutedCount.cnt),
     };
   }
 }

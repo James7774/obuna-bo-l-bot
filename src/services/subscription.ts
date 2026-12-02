@@ -177,7 +177,7 @@ export class SubscriptionService {
       return true;
     }
 
-    if (this.repo.isAdmin(params.userId)) {
+    if (await this.repo.isAdmin(params.userId)) {
       return true;
     }
 
@@ -227,7 +227,7 @@ export class SubscriptionService {
       try {
         const member = await this.api.getChatMember(target.chatId, userId);
         if (!target.botIsAdmin) {
-          this.repo.updateTargetBotAdminStatus(target.chatId, true);
+          await this.repo.updateTargetBotAdminStatus(target.chatId, true);
         }
         if (isSubscribedMember(member)) {
           subscribed.push(target);
@@ -245,9 +245,9 @@ export class SubscriptionService {
           message.includes("bot was kicked") ||
           message.includes("Forbidden")
         ) {
-          this.repo.updateTargetBotAdminStatus(target.chatId, false);
+          await this.repo.updateTargetBotAdminStatus(target.chatId, false);
         }
-        this.repo.addLog({
+        await this.repo.addLog({
           eventType: "error",
           groupChatId: target.chatId,
           userId,
@@ -314,12 +314,12 @@ export class SubscriptionService {
     senderChatId?: number;
     botUsername?: string;
   }): Promise<EnforcementResult> {
-    const group = this.repo.getGroup(params.groupChatId);
+    const group = await this.repo.getGroup(params.groupChatId);
     if (!group || !group.isEnabled) {
       return { action: "ignored" };
     }
 
-    const targets = this.repo.getEffectiveTargetsForGroup(params.groupChatId);
+    const targets = await this.repo.getEffectiveTargetsForGroup(params.groupChatId);
     if (targets.length === 0) {
       return { action: "no_targets" };
     }
@@ -337,7 +337,7 @@ export class SubscriptionService {
     const { missing } = await this.checkUserSubscriptions(params.user.id, targets);
 
     if (missing.length === 0) {
-      const prev = this.repo.getRestrictedUser(params.groupChatId, params.user.id);
+      const prev = await this.repo.getRestrictedUser(params.groupChatId, params.user.id);
       if (prev) {
         await this.unrestrictAndCleanup(params.groupChatId, params.user.id, prev.warningMessageId);
       }
@@ -349,9 +349,9 @@ export class SubscriptionService {
     try {
       await this.api.deleteMessage(params.groupChatId, params.messageId);
       deleted = true;
-      this.repo.incrementStat("blocked_messages");
+      await this.repo.incrementStat("blocked_messages");
     } catch (err) {
-      this.repo.addLog({
+      await this.repo.addLog({
         eventType: "error",
         groupChatId: params.groupChatId,
         userId: params.user.id,
@@ -359,8 +359,8 @@ export class SubscriptionService {
       });
     }
 
-    const settings = this.repo.getSettings();
-    const existing = this.repo.getRestrictedUser(params.groupChatId, params.user.id);
+    const settings = await this.repo.getSettings();
+    const existing = await this.repo.getRestrictedUser(params.groupChatId, params.user.id);
     let muted = false;
 
     if (settings.enforcementMode === "mute_and_delete") {
@@ -372,10 +372,10 @@ export class SubscriptionService {
         );
         muted = true;
         if (!existing || !existing.isMuted) {
-          this.repo.incrementStat("muted_users");
+          await this.repo.incrementStat("muted_users");
         }
       } catch (err) {
-        this.repo.addLog({
+        await this.repo.addLog({
           eventType: "error",
           groupChatId: params.groupChatId,
           userId: params.user.id,
@@ -420,7 +420,7 @@ export class SubscriptionService {
           settings.autoDeleteSeconds
         );
       } catch (err) {
-        this.repo.addLog({
+        await this.repo.addLog({
           eventType: "error",
           groupChatId: params.groupChatId,
           userId: params.user.id,
@@ -429,7 +429,7 @@ export class SubscriptionService {
       }
     }
 
-    this.repo.upsertRestrictedUser({
+    await this.repo.upsertRestrictedUser({
       groupChatId: params.groupChatId,
       userId: params.user.id,
       fullName: params.user.firstName,
@@ -438,7 +438,7 @@ export class SubscriptionService {
       isMuted: muted,
     });
 
-    this.repo.addLog({
+    await this.repo.addLog({
       eventType: "blocked",
       groupChatId: params.groupChatId,
       userId: params.user.id,
@@ -464,13 +464,13 @@ export class SubscriptionService {
     };
     botUsername?: string;
   }): Promise<void> {
-    const settings = this.repo.getSettings();
+    const settings = await this.repo.getSettings();
     if (!settings.warnOnJoin) return;
 
-    const group = this.repo.getGroup(params.groupChatId);
+    const group = await this.repo.getGroup(params.groupChatId);
     if (!group || !group.isEnabled) return;
 
-    const targets = this.repo.getEffectiveTargetsForGroup(params.groupChatId);
+    const targets = await this.repo.getEffectiveTargetsForGroup(params.groupChatId);
     if (targets.length === 0) return;
 
     const exempt = await this.isGroupAdminOrExempt({
@@ -492,7 +492,7 @@ export class SubscriptionService {
           MUTED_PERMISSIONS
         );
         muted = true;
-        this.repo.incrementStat("muted_users");
+        await this.repo.incrementStat("muted_users");
       } catch {
         // Ignore if bot lacks restrict rights
       }
@@ -513,7 +513,7 @@ export class SubscriptionService {
         reply_markup: payload.keyboard,
         disable_web_page_preview: true,
       });
-      this.repo.upsertRestrictedUser({
+      await this.repo.upsertRestrictedUser({
         groupChatId: params.groupChatId,
         userId: params.user.id,
         fullName: params.user.firstName,
@@ -538,7 +538,7 @@ export class SubscriptionService {
     userFirstName: string,
     autoUnmute = false
   ): Promise<VerifyResult> {
-    const targets = this.repo.getEffectiveTargetsForGroup(groupChatId);
+    const targets = await this.repo.getEffectiveTargetsForGroup(groupChatId);
     const { missing } = await this.checkUserSubscriptions(userId, targets, true);
 
     if (missing.length > 0) {
@@ -550,7 +550,7 @@ export class SubscriptionService {
       };
     }
 
-    const restricted = this.repo.getRestrictedUser(groupChatId, userId);
+    const restricted = await this.repo.getRestrictedUser(groupChatId, userId);
     const unmuted = await this.unrestrictAndCleanup(
       groupChatId,
       userId,
@@ -558,12 +558,12 @@ export class SubscriptionService {
     );
 
     if (autoUnmute) {
-      this.repo.incrementStat("auto_unmuted_users");
+      await this.repo.incrementStat("auto_unmuted_users");
     } else {
-      this.repo.incrementStat("verified_users");
+      await this.repo.incrementStat("verified_users");
     }
 
-    this.repo.addLog({
+    await this.repo.addLog({
       eventType: autoUnmute ? "auto_unmuted" : "verified",
       groupChatId,
       userId,
@@ -584,7 +584,7 @@ export class SubscriptionService {
     userFirstName: string
   ): Promise<number> {
     this.setPositiveMemberCache(targetChatId, userId);
-    const restrictedGroups = this.repo.listRestrictedGroupsForUser(userId);
+    const restrictedGroups = await this.repo.listRestrictedGroupsForUser(userId);
     let unmutedCount = 0;
 
     for (const r of restrictedGroups) {
@@ -609,7 +609,7 @@ export class SubscriptionService {
     unmutedGroups: string[];
     stillMissing: Array<{ groupTitle: string; groupChatId: string; missing: RequiredTarget[] }>;
   }> {
-    const restrictedGroups = this.repo.listRestrictedGroupsForUser(userId);
+    const restrictedGroups = await this.repo.listRestrictedGroupsForUser(userId);
     const unmutedGroups: string[] = [];
     const stillMissing: Array<{
       groupTitle: string;
@@ -618,7 +618,7 @@ export class SubscriptionService {
     }> = [];
 
     for (const r of restrictedGroups) {
-      const group = this.repo.getGroup(r.groupChatId);
+      const group = await this.repo.getGroup(r.groupChatId);
       const res = await this.verifyAndUnmute(r.groupChatId, userId, userFirstName, false);
       if (res.ok) {
         unmutedGroups.push(group?.title ?? r.groupChatId);
@@ -665,7 +665,7 @@ export class SubscriptionService {
       await this.safeDeleteMessage(groupChatId, warningMessageId);
     }
 
-    this.repo.clearRestrictedUser(groupChatId, userId);
+    await this.repo.clearRestrictedUser(groupChatId, userId);
     return unmuted;
   }
 
@@ -687,9 +687,9 @@ export class SubscriptionService {
 
     const timer = setTimeout(() => {
       this.pendingDeleteTimers.delete(timer);
-      void this.safeDeleteMessage(groupChatId, messageId).then(() => {
-        this.repo.clearRestrictedWarningMessage(groupChatId, userId);
-      });
+      void this.safeDeleteMessage(groupChatId, messageId).then(() =>
+        this.repo.clearRestrictedWarningMessage(groupChatId, userId)
+      );
     }, autoDeleteSeconds * 1000);
 
     timer.unref();

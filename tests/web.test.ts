@@ -5,9 +5,9 @@ import { BotRepository } from "../src/db/repositories.js";
 import { WebAdminServer } from "../src/web/server.js";
 
 test("WebAdminServer serves dashboard, enforces auth, and updates settings/admins", async () => {
-  const db = openDatabase(":memory:");
+  const db = await openDatabase(":memory:");
   const repo = new BotRepository(db);
-  repo.syncSuperAdmins([101]);
+  await repo.syncSuperAdmins([101]);
 
   const web = new WebAdminServer({
     host: "127.0.0.1",
@@ -24,6 +24,9 @@ test("WebAdminServer serves dashboard, enforces auth, and updates settings/admin
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.match(html, /Majburiy Obuna Bot/);
+
+    const healthRes = await fetch(`${baseUrl}/health`);
+    assert.equal(healthRes.status, 200);
 
     const unauthRes = await fetch(`${baseUrl}/api/state`);
     assert.equal(unauthRes.status, 401);
@@ -69,9 +72,9 @@ test("WebAdminServer serves dashboard, enforces auth, and updates settings/admin
       }),
     });
     assert.equal(setRes.status, 200);
-    assert.equal(repo.getSettings().enforcementMode, "delete_only");
-    assert.equal(repo.getSettings().autoDeleteSeconds, 60);
-    assert.equal(repo.getSettings().warnOnJoin, false);
+    assert.equal((await repo.getSettings()).enforcementMode, "delete_only");
+    assert.equal((await repo.getSettings()).autoDeleteSeconds, 60);
+    assert.equal((await repo.getSettings()).warnOnJoin, false);
 
     const addAdminRes = await fetch(`${baseUrl}/api/admins`, {
       method: "POST",
@@ -82,16 +85,16 @@ test("WebAdminServer serves dashboard, enforces auth, and updates settings/admin
       body: JSON.stringify({ userId: 303, fullName: "Ali" }),
     });
     assert.equal(addAdminRes.status, 201);
-    assert.equal(repo.isAdmin(303), true);
+    assert.equal(await repo.isAdmin(303), true);
 
     const delAdminRes = await fetch(`${baseUrl}/api/admins/303`, {
       method: "DELETE",
       headers: { Cookie: cookie },
     });
     assert.equal(delAdminRes.status, 200);
-    assert.equal(repo.isAdmin(303), false);
+    assert.equal(await repo.isAdmin(303), false);
   } finally {
     await web.stop();
-    db.close();
+    await db.close();
   }
 });
